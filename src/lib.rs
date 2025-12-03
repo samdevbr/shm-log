@@ -161,6 +161,16 @@ where
     }
 }
 
+#[inline]
+pub fn reader<ID: AsRef<str>, T: Copy, const N: usize>(id: ID) -> io::Result<LogReader<T, N>> {
+    LogReader::new(id)
+}
+
+#[inline]
+pub fn writer<ID: AsRef<str>, T: Copy, const N: usize>(id: ID) -> io::Result<LogWriter<T, N>> {
+    LogWriter::new(id)
+}
+
 #[cfg(test)]
 #[allow(unused)]
 mod tests {
