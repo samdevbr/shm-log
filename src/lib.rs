@@ -31,6 +31,9 @@ pub struct LogWriter<T: Copy, const N: usize> {
     log: *mut Log<T, N>,
 }
 
+unsafe impl<T, const N: usize> Send for LogWriter<T, N> where T: Copy {}
+unsafe impl<T, const N: usize> Sync for LogWriter<T, N> where T: Copy {}
+
 impl<T, const N: usize> Drop for LogWriter<T, N>
 where
     T: Copy,
@@ -111,6 +114,9 @@ where
 pub struct LogReader<T: Copy, const N: usize> {
     log: *mut Log<T, N>,
 }
+
+unsafe impl<T, const N: usize> Send for LogReader<T, N> where T: Copy {}
+unsafe impl<T, const N: usize> Sync for LogReader<T, N> where T: Copy {}
 
 impl<T, const N: usize> LogReader<T, N>
 where
