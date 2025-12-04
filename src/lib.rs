@@ -3,7 +3,7 @@ use std::{
     mem::MaybeUninit,
     num::NonZeroUsize,
     ptr::NonNull,
-    sync::atomic::{AtomicU8, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
 use nix::{
@@ -20,6 +20,7 @@ const STATE_WRITTEN: u8 = 1;
 
 #[repr(C)]
 struct Log<T: Copy, const N: usize> {
+    is_empty: AtomicBool,
     head: AtomicU64,
     tail: AtomicU64,
     states: [AtomicU8; N],
@@ -59,6 +60,8 @@ where
         assert!(N > 0, "Capacity must be non-zero");
 
         let id = id.as_ref();
+
+        shm_unlink(id).ok();
 
         let fd = shm_open(
             id,
@@ -106,6 +109,7 @@ where
 
         let next_idx = if idx + 1 >= N { 0 } else { idx + 1 };
         log.tail.store(next_idx as u64, Ordering::Relaxed);
+        log.is_empty.store(false, Ordering::Release);
 
         Ok(())
     }
@@ -147,12 +151,22 @@ where
         Ok(Self { log })
     }
 
+    pub fn is_empty(&self) -> bool {
+        unsafe { &*self.log }.is_empty.load(Ordering::Acquire)
+    }
+
     pub fn try_pop(&self) -> Option<T> {
         let log = unsafe { &*self.log };
+
+        if log.is_empty.load(Ordering::Acquire) {
+            return None;
+        }
 
         let head = log.head.load(Ordering::Relaxed) as usize;
 
         if log.states[head].load(Ordering::Acquire) == STATE_EMPTY {
+            log.is_empty.store(true, Ordering::Release);
+
             return None;
         }
 
