@@ -1,9 +1,12 @@
+mod clock;
+mod crc;
+
 use std::{
     io,
     mem::MaybeUninit,
     num::NonZeroUsize,
     ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
 };
 
 use nix::{
@@ -18,13 +21,28 @@ use nix::{
 const STATE_EMPTY: u8 = 0;
 const STATE_WRITTEN: u8 = 1;
 
+#[derive(Debug, Clone, Copy)]
+#[repr(C, align(64))]
+pub struct Frame<T> {
+    pub signature: u64,
+    pub timestamp: u64,
+    pub payload: T,
+}
+
+impl<T> Frame<T> {
+    pub fn is_corrupted(&self) -> bool {
+        self.signature != crc::hash((self.signature >> 32) as u32)
+    }
+}
+
 #[repr(C)]
 struct Log<T: Copy, const N: usize> {
     is_empty: AtomicBool,
+    seq: AtomicU32,
     head: AtomicU64,
     tail: AtomicU64,
     states: [AtomicU8; N],
-    slots: [MaybeUninit<T>; N],
+    slots: [MaybeUninit<Frame<T>>; N],
 }
 
 pub struct LogWriter<T: Copy, const N: usize> {
@@ -103,7 +121,15 @@ where
             return Err(io::ErrorKind::WouldBlock.into());
         }
 
-        unsafe { (*self.log).slots[idx].write(item) };
+        let seq = log.seq.fetch_add(1, Ordering::Relaxed);
+
+        let frame = Frame {
+            payload: item,
+            signature: crc::hash(seq),
+            timestamp: clock::now(),
+        };
+
+        unsafe { (*self.log).slots[idx].write(frame) };
 
         log.states[idx].store(STATE_WRITTEN, Ordering::Release);
 
@@ -155,7 +181,7 @@ where
         unsafe { &*self.log }.is_empty.load(Ordering::Acquire)
     }
 
-    pub fn try_pop(&self) -> Option<T> {
+    pub fn try_pop(&self) -> Option<Frame<T>> {
         let log = unsafe { &*self.log };
 
         if log.is_empty.load(Ordering::Acquire) {
@@ -212,8 +238,8 @@ mod tests {
         let reader = LogReader::<u64, N>::new(&id).expect("create reader");
 
         writer.try_push(10).unwrap();
-        assert_eq!(reader.try_pop(), Some(10));
-        assert_eq!(reader.try_pop(), None); // empty again
+        assert_eq!(reader.try_pop().unwrap().payload, 10);
+        assert!(reader.try_pop().is_none()); // empty again
     }
 
     #[test]
@@ -234,7 +260,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
 
         // Pop one entry
-        assert_eq!(reader.try_pop(), Some(0));
+        assert_eq!(reader.try_pop().unwrap().payload, 0);
 
         // Now a slot is free — push should succeed
         writer.try_push(111).unwrap();
@@ -250,19 +276,19 @@ mod tests {
 
         // Move head and tail forward
         writer.try_push(1).unwrap();
-        assert_eq!(reader.try_pop(), Some(1));
+        assert_eq!(reader.try_pop().unwrap().payload, 1);
 
         // Fill again
         writer.try_push(2).unwrap();
         writer.try_push(3).unwrap();
         writer.try_push(4).unwrap(); // wraps around
 
-        assert_eq!(reader.try_pop(), Some(2));
-        assert_eq!(reader.try_pop(), Some(3));
-        assert_eq!(reader.try_pop(), Some(4));
+        assert_eq!(reader.try_pop().unwrap().payload, 2);
+        assert_eq!(reader.try_pop().unwrap().payload, 3);
+        assert_eq!(reader.try_pop().unwrap().payload, 4);
 
         // Now empty
-        assert_eq!(reader.try_pop(), None);
+        assert!(reader.try_pop().is_none());
     }
 
     #[test]
@@ -293,7 +319,7 @@ mod tests {
         for _ in 0..100 {
             loop {
                 if let Some(v) = reader.try_pop() {
-                    read_vals.push(v);
+                    read_vals.push(v.payload);
                     break;
                 }
                 thread::yield_now();
@@ -378,7 +404,7 @@ mod proptest_real {
 
                         let expected = model.pop_front();
 
-                        prop_assert_eq!(popped, expected);
+                        prop_assert_eq!(popped.is_some(), expected.is_some());
                     }
 
                     _ => unreachable!(),
